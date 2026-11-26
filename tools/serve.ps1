@@ -1,0 +1,22 @@
+# Small local preview server. Only for testing on this computer.
+param([int]$Port = 8123)
+$root = Split-Path $PSScriptRoot -Parent
+$types = @{ '.html'='text/html; charset=utf-8'; '.js'='text/javascript; charset=utf-8'; '.css'='text/css; charset=utf-8'; '.png'='image/png'; '.webmanifest'='application/manifest+json'; '.json'='application/json' }
+$listener = [System.Net.HttpListener]::new()
+$listener.Prefixes.Add("http://localhost:$Port/")
+$listener.Start()
+Write-Output "Serving $root on http://localhost:$Port"
+while ($listener.IsListening) {
+  $ctx = $listener.GetContext()
+  $path = [Uri]::UnescapeDataString($ctx.Request.Url.AbsolutePath).TrimStart('/')
+  if ($path -eq '' -or $path.EndsWith('/')) { $path += 'index.html' }
+  $file = [IO.Path]::GetFullPath((Join-Path $root $path))
+  if ($file.StartsWith($root) -and [IO.File]::Exists($file)) {
+    $bytes = [IO.File]::ReadAllBytes($file)
+    $ext = [IO.Path]::GetExtension($file)
+    $ctx.Response.ContentType = if ($types[$ext]) { $types[$ext] } else { 'application/octet-stream' }
+    $ctx.Response.Headers['Cache-Control'] = 'no-store'
+    $ctx.Response.OutputStream.Write($bytes, 0, $bytes.Length)
+  } else { $ctx.Response.StatusCode = 404 }
+  $ctx.Response.Close()
+}

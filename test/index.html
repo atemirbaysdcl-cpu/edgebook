@@ -1,0 +1,178 @@
+<!doctype html>
+<meta charset="utf-8"><title>Edgebook tests</title>
+<pre id="out">running…</pre>
+<script type="module">
+// These tests need an empty journal, so they never run on the real site.
+if (location.hostname !== 'localhost') { document.getElementById('out').textContent = 'Tests only run on localhost.'; throw new Error('blocked'); }
+// The journal in this browser is set aside first and put back at the end, even if a test crashes.
+// If the tab is closed mid-run, the copy stays saved and the next run puts it back.
+const SAVED = 'edgebook.test-saved';
+const setAside = () => JSON.parse(localStorage.getItem(SAVED));
+const wipe = () => Object.keys(localStorage).filter(k => k !== SAVED).forEach(k => localStorage.removeItem(k));
+async function putBack() {
+  window.fetch = async () => { throw new TypeError('tests finished'); }; // so test trades can never sync to the real repo
+  await new Promise(r => setTimeout(r, 2500)); // let the store's delayed sync run out first
+  const journal = setAside();
+  if (!journal) return;
+  localStorage.clear();
+  for (const [k, v] of Object.entries(journal)) localStorage.setItem(k, v);
+}
+if (!setAside()) {
+  try { localStorage.setItem(SAVED, JSON.stringify(Object.fromEntries(Object.keys(localStorage).map(k => [k, localStorage.getItem(k)])))); }
+  catch { document.getElementById('out').textContent = 'No room to set the journal aside, so the tests did not run.'; throw new Error('blocked'); }
+}
+wipe();
+addEventListener('error', putBack);
+addEventListener('unhandledrejection', putBack);
+const { computeTrade, analyze, rootSymbol, sessionOf, specOf, grade } = await import('../js/stats.js');
+const { zonedToUtc, NY, ALMATY, dateIn, timeIn } = await import('../js/util.js');
+const store = await import('../js/store.js');
+
+const results = [];
+const ok = (name, cond, got = '') => results.push(`${cond ? 'PASS' : 'FAIL'}  ${name}${cond ? '' : '  got: ' + JSON.stringify(got)}`);
+const near = (a, b) => Math.abs(a - b) < 1e-6;
+const closeTo = (a, b, d = 0.01) => Math.abs(a - b) < d;
+const fill = (action, qty, price, min) => ({ action, qty, price, time: new Date(Date.UTC(2026, 5, 1, 13, min)).toISOString() });
+
+// Time zones
+ok('NY summer 09:30 = 13:30 UTC', zonedToUtc('2026-07-01T09:30', NY) === '2026-07-01T13:30:00.000Z', zonedToUtc('2026-07-01T09:30', NY));
+ok('NY winter 09:30 = 14:30 UTC', zonedToUtc('2026-01-15T09:30', NY) === '2026-01-15T14:30:00.000Z');
+ok('Almaty 18:30 = 13:30 UTC', zonedToUtc('2026-07-01T18:30', ALMATY) === '2026-07-01T13:30:00.000Z');
+ok('Round trip keeps Almaty time', timeIn('2026-07-01T13:30:00.000Z', ALMATY) === '18:30');
+ok('Late NY evening stays on NY date', dateIn('2026-07-02T03:00:00.000Z', NY) === '2026-07-01');
+
+// Instruments
+ok('NQ1! is NQ', rootSymbol('CME_MINI:NQ1!') === 'NQ');
+ok('NQZ2026 is NQ', rootSymbol('NQZ2026') === 'NQ');
+ok('MNQ is not read as NQ', rootSymbol('MNQ') === 'MNQ' && specOf('MNQ').pv === 2);
+
+// Single trades
+const a = computeTrade({ id: 'a', symbol: 'NQ', stopPts: 10, targetPts: 20, executions: [fill('buy', 2, 20000, 0), fill('sell', 2, 20010, 5)] });
+ok('Long NQ: 10 pts x 2 x $20 = $400', near(a.net, 400), a.net);
+ok('Long stop and target prices come from points', a.stop === 19990 && a.target === 20020, [a.stop, a.target]);
+ok('Risk 10 pts x 2 x $20 = $400', near(a.risk, 400));
+ok('R = 1', near(a.r, 1));
+ok('Planned R:R = 2', near(a.plannedRR, 2));
+const sh = computeTrade({ symbol: 'MNQ', stopPts: 25, executions: [fill('sell', 1, 20000, 0)] });
+ok('Short stop is above the entry', sh.stop === 20025 && near(sh.risk, 50), sh.stop);
+const b = computeTrade({ symbol: 'MES', executions: [fill('sell', 1, 6000, 0), fill('buy', 1, 6010, 5)] });
+ok('Short MES losing 10 pts = -$50', near(b.net, -50) && b.side === 'short' && b.outcome === 'loss', b.net);
+const c = computeTrade({ symbol: 'ES', executions: [fill('buy', 1, 100, 0), fill('buy', 1, 110, 1), fill('sell', 2, 120, 2)] });
+ok('Two entries average to 105', near(c.avgEntry, 105) && near(c.net, 1500), c.net);
+const d = computeTrade({ symbol: 'NQ', executions: [fill('buy', 2, 100, 0), fill('sell', 1, 110, 1)] });
+ok('Partly closed trade stays open', !d.closed && d.outcome === 'open' && near(d.net, 200), d);
+const e = computeTrade({ symbol: 'NQ', executions: [fill('buy', 1, 100, 0), fill('sell', 2, 110, 1)] });
+ok('Exiting more than entered is rejected', !e.valid);
+ok('Exit at the entry price is breakeven', computeTrade({ symbol: 'NQ', executions: [fill('buy', 1, 100, 0), fill('sell', 1, 100, 1)] }).outcome === 'be');
+ok('Sessions', sessionOf(9.5) === 'NY AM' && sessionOf(3) === 'London' && sessionOf(20) === 'Asia' && sessionOf(12.5) === 'NY Lunch' && sessionOf(14) === 'NY PM');
+
+// Whole-account stats: +100 -50 +100 -200 +300 on separate days
+const mk = (net, i) => ({ closed: true, net, r: null, duration: 60, date: `2026-06-0${i + 1}`, exitTime: `2026-06-0${i + 1}T14:00:00Z`, outcome: net > 0 ? 'win' : 'loss' });
+const s = analyze([100, -50, 100, -200, 300].map(mk), { startBalance: 10000 });
+ok('Net 250', near(s.net, 250));
+ok('Win rate 60%', near(s.winRate, 60));
+ok('Profit factor 500/250 = 2', near(s.profitFactor, 2));
+ok('Max drawdown 150 to -50 = 200', near(s.maxDD, 200), s.maxDD);
+ok('Recovery factor 1.25', near(s.recovery, 1.25));
+ok('Consistency 40 (best day 300 of 500)', near(s.consistency, 40));
+ok('Streaks', s.maxWinStreak === 1 && s.maxLossStreak === 1);
+ok('Trader score 70.29', closeTo(s.score.total, 70.29), s.score.total);
+ok('Weakest area is consistency', s.score.weakest.key === 'consistency', s.score.weakest);
+ok('No trades gives no score', analyze([]).score === null);
+const allWins = analyze([100, 200].map(mk), { startBalance: 10000 });
+ok('No losses: PF is infinite, nothing breaks', allWins.profitFactor === Infinity && Number.isFinite(allWins.score.total), allWins.score);
+
+// Grade, from Evan's rules
+const IFVG = 'PD array disrespect (iFVG)', REB = 'Rebalance + displacement', CONT = 'Continuation (PXH/PXL)';
+const aplus = { setup: 'Reversal', macro: '9:40', manip: 'Turtle soup', multi: 'No', smt: 'Yes', entry: IFVG };
+const g = patch => grade({ ...aplus, ...patch });
+ok('Grade: A+', g({}) === 'A+', g({}));
+ok('Grade: A+ setup at 10:40 is Valid', g({ macro: '10:40' }) === 'Valid');
+ok('Grade: no SMT is Valid', g({ smt: 'No' }) === 'Valid');
+ok('Grade: Reversal manipulated multiple times is Semi-valid', g({ multi: 'Yes' }) === 'Semi-valid');
+ok('Grade: Reversal, no manipulation, rebalance entry is Semi-valid', g({ manip: 'None', multi: '', entry: REB }) === 'Semi-valid');
+ok('Grade: Reversal, no manipulation, iFVG is Not valid', g({ manip: 'None', multi: '' }) === 'Not valid');
+ok('Grade: outside macro is Not valid', g({ macro: 'Outside macro' }) === 'Not valid');
+ok('Grade: displacement only is Not valid', grade({ entry: 'Displacement only' }) === 'Not valid');
+ok('Grade: Continuation with rebalance entry is Valid', grade({ setup: CONT, macro: '10:40', manip: 'None', entry: REB }) === 'Valid');
+ok('Grade: Continuation manipulated multiple times stays Valid', grade({ setup: CONT, macro: '10:40', manip: 'Liquidity sweep', multi: 'Yes', entry: IFVG }) === 'Valid');
+const cont = rebalanced => grade({ setup: CONT, macro: '10:40', manip: 'None', entry: IFVG, rebalanced });
+ok('Grade: Continuation iFVG with no manipulation depends on the rebalance', cont('Yes') === 'Valid' && cont('No') === 'Not valid' && cont('') === '', [cont('Yes'), cont('No'), cont('')]);
+ok('Grade: blank buttons give no grade', grade({}) === '' && g({ multi: '' }) === '' && g({ entry: '' }) === '');
+
+// Merging two devices
+const base = { days: [], settings: {} };
+const pc = { ...base, trades: [{ id: '1', note: 'pc', updatedAt: '2026-01-02' }, { id: '2', updatedAt: '2026-01-01' }] };
+const phone = { ...base, trades: [{ id: '1', note: 'phone', updatedAt: '2026-01-01' }, { id: '3', updatedAt: '2026-01-01' }, { id: '2', deleted: true, updatedAt: '2026-01-03' }] };
+const m = store.mergeDb(pc, phone);
+ok('Newest edit wins', m.trades.find(t => t.id === '1').note === 'pc');
+ok('Trades from both devices are kept', m.trades.length === 3);
+ok('Deletes carry across', m.trades.find(t => t.id === '2').deleted === true);
+
+// Sync against a fake GitHub that forces one conflict
+const remote = { text: null, sha: 'sha0', puts: 0, conflicts: 1 };
+const realFetch = window.fetch;
+window.fetch = async (url, opts = {}) => {
+  if (!String(url).startsWith('https://api.github.com')) return realFetch(url, opts);
+  if (!String(url).includes('/contents/')) return new Response(JSON.stringify({ private: true, permissions: { push: true } }), { status: 200 });
+  if (!opts.method || opts.method === 'GET') {
+    if (remote.text === null) return new Response('{"message":"Not Found"}', { status: 404 });
+    if (opts.headers.Accept.includes('raw')) return new Response(remote.text, { status: 200 });
+    return new Response(JSON.stringify({ sha: remote.sha }), { status: 200 });
+  }
+  const body = JSON.parse(opts.body);
+  if ((body.sha || null) !== (remote.text === null ? null : remote.sha)) return new Response('{"message":"sha mismatch"}', { status: 409 });
+  if (remote.conflicts-- > 0) { // the other device saves first
+    const other = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(body.content), ch => ch.charCodeAt(0))));
+    other.trades.push({ id: 'other-device', symbol: 'ES', updatedAt: '2030-01-01' });
+    remote.text = JSON.stringify(other); remote.sha = 'sha1';
+    return new Response('{"message":"conflict"}', { status: 409 });
+  }
+  remote.text = new TextDecoder().decode(Uint8Array.from(atob(body.content), ch => ch.charCodeAt(0)));
+  remote.sha = 'sha' + (++remote.puts + 1);
+  return new Response('{}', { status: 200 });
+};
+store.save('trades', { id: 'mine', symbol: 'NQ €', executions: [] });
+await store.connect({ owner: 'me', repo: 'data', token: 't' });
+const saved = JSON.parse(remote.text);
+ok('Sync: my trade reached GitHub', saved.trades.some(t => t.id === 'mine'), saved.trades);
+ok('Sync: non-English text survives', saved.trades.find(t => t.id === 'mine').symbol === 'NQ €');
+ok('Sync: other device\'s trade kept after conflict', saved.trades.some(t => t.id === 'other-device') && !!store.get('trades', 'other-device'));
+ok('Sync: status is synced', store.syncStatus().status === 'synced', store.syncStatus());
+const before = remote.puts;
+await store.sync();
+ok('Sync: nothing changed means no extra commit', remote.puts === before);
+
+window.fetch = async () => new Response(JSON.stringify({ private: false, permissions: { push: true } }), { status: 200 });
+let refused = false;
+try { await store.connect({ owner: 'me', repo: 'public', token: 't' }); } catch { refused = true; }
+ok('A public repository is refused', refused);
+window.fetch = async () => { throw new TypeError('offline'); };
+store.save('trades', { id: 'offline', symbol: 'NQ', executions: [] });
+await store.sync();
+ok('Offline: trade stays on device, status offline', !!store.get('trades', 'offline') && store.syncStatus().status === 'offline', store.syncStatus());
+
+// Restoring a backup
+const tick = () => new Promise(r => setTimeout(r, 5));
+store.save('trades', { id: 'kept', symbol: 'NQ', executions: [] });
+store.save('trades', { id: 'gone', symbol: 'NQ', executions: [] });
+const backup = store.snapshot();
+await tick();
+store.save('trades', { id: 'newer', symbol: 'ES', executions: [] });
+store.save('trades', { ...store.get('trades', 'kept'), symbol: 'MNQ' });
+store.remove('trades', 'gone');
+await tick();
+store.restore(backup);
+ok('Restore: trades logged after the backup stay', !!store.get('trades', 'newer'));
+ok('Restore: edits made after the backup stay', store.get('trades', 'kept')?.symbol === 'MNQ');
+ok('Restore: a deleted trade comes back', store.get('trades', 'gone')?.symbol === 'NQ');
+ok('Restore: it gets a new time, so the next sync keeps it', store.get('trades', 'gone')?.updatedAt > backup.trades.find(t => t.id === 'gone').updatedAt);
+store.restore(store.snapshot());
+ok('Restore: the same backup twice changes nothing', store.list('trades').filter(t => ['kept', 'gone', 'newer'].includes(t.id)).length === 3);
+
+await putBack();
+ok('Tests: the journal set aside is put back', localStorage.getItem(SAVED) === null);
+const fails = results.filter(r => r.startsWith('FAIL')).length;
+document.getElementById('out').textContent = `${results.length - fails} passed, ${fails} failed\n\n${results.join('\n')}`;
+document.title = fails ? 'FAILED' : 'PASSED';
+</script>

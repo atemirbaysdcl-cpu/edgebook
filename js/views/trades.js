@@ -51,8 +51,8 @@ const valuesOf = (t, key) => [].concat(t?.[key] || []);
 function fillRow(kind, f) {
   return html`<div class="fill" data-fill>
     <label>Type<select data-k="kind"><option value="entry" ${kind === 'entry' ? raw('selected') : ''}>Entry</option><option value="exit" ${kind === 'exit' ? raw('selected') : ''}>Exit</option></select></label>
-    <label>Contracts<input data-k="qty" type="number" inputmode="decimal" min="0" step="any" value="${f?.qty ?? 1}"></label>
-    <label>Price<input data-k="price" type="number" inputmode="decimal" step="any" value="${f?.price ?? ''}"></label>
+    <label>Contracts<input data-k="qty" type="text" inputmode="decimal" min="0" step="any" value="${f?.qty ?? 1}"></label>
+    <label>Price<input data-k="price" type="text" inputmode="decimal" step="any" value="${f?.price ?? ''}"></label>
     <label class="grow">Time<input data-k="time" type="datetime-local" value="${f?.time ? utcToLocalInput(f.time, NY) : ''}"></label>
     <button type="button" class="btn icon" data-del-fill aria-label="Remove">×</button>
   </div>`;
@@ -76,18 +76,18 @@ export const form = {
       <div class="grid-2">
         <label>Instrument<input name="symbol" list="syms" required value="${t?.symbol || store.pref('lastSymbol')}" autocapitalize="characters">
           <datalist id="syms">${Object.keys(INSTRUMENTS).map(s => html`<option value="${s}"></option>`)}</datalist></label>
-        <label>Contracts<input name="qty" type="number" inputmode="decimal" min="0" step="any" value="${first?.qty ?? store.pref('lastQty')}"></label>
+        <label>Contracts<input name="qty" type="text" inputmode="decimal" min="0" step="any" value="${first?.qty ?? store.pref('lastQty')}"></label>
       </div>
       <div class="side-pick">${picks('side', ['Long', 'Short'], side)}</div>
       <div class="grid-2">
-        <label>Entry price<input name="entryPrice" type="number" inputmode="decimal" step="any" value="${first?.price ?? ''}"></label>
-        <label>Exit price<input name="exitPrice" type="number" inputmode="decimal" step="any" value="${exit?.price ?? ''}" placeholder="Empty if still open"></label>
+        <label>Entry price<input name="entryPrice" type="text" inputmode="decimal" step="any" value="${first?.price ?? ''}"></label>
+        <label>Exit price<input name="exitPrice" type="text" inputmode="decimal" step="any" value="${exit?.price ?? ''}" placeholder="Empty if still open"></label>
         <label class="time">Entry time (New York)<input name="entryTime" type="datetime-local" value="${time(first)}"></label>
         <label class="time">Exit time (New York)<input name="exitTime" type="datetime-local" value="${time(exit)}"></label>
       </div>
       ${GROUPS.map(g => html`<div data-group="${g.key}" ${g.when && !g.when(t || {}) ? raw('hidden') : ''}>
         <div class="lbl-h">${g.label}</div>
-        ${g.pts && html`<input name="${g.pts}" class="pts" type="number" inputmode="decimal" min="0" step="any" placeholder="${g.label} in points" value="${t?.[g.pts] ?? ''}">`}
+        ${g.pts && html`<input name="${g.pts}" class="pts" type="text" inputmode="decimal" min="0" step="any" placeholder="${g.label} in points" value="${t?.[g.pts] ?? ''}">`}
         ${picks(g.key, g.buttons, valuesOf(t, g.key), g.any)}</div>`)}
       <label>Note to future self<textarea name="note" rows="3">${t?.note || ''}</textarea></label>
       <div><div class="lbl-h">Mistakes</div>${picks('mistakes', mistakes, valuesOf(t, 'mistakes'), true)}</div>
@@ -151,6 +151,9 @@ export const form = {
       const fail = m => { err.textContent = m; err.scrollIntoView({ block: 'center' }); };
       const v = read();
       if (!v.side) return fail('Press Long or Short.');
+      // A box with something in it that isn't a number would otherwise count as empty (an exit price would make the trade look open).
+      const bad = [...f.querySelectorAll('[inputmode="decimal"]')].find(i => i.value.trim() && num(i.value) === null);
+      if (bad) return fail(`"${bad.value}" isn't a number. Use digits and one , or . for decimals.`);
       // An unknown symbol would be priced at $1 a point, so the P&L would be wrong.
       if (!INSTRUMENTS[rootSymbol(f.symbol.value)]) return fail(`"${f.symbol.value}" isn't a known instrument. Use one of: ${Object.keys(INSTRUMENTS).join(', ')}.`);
       const entryAction = v.side === 'Long' ? 'buy' : 'sell', exitAction = v.side === 'Long' ? 'sell' : 'buy';

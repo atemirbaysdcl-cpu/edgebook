@@ -31,8 +31,8 @@ export default {
       ${githubCard()}
       <section class="card"><h3>Trading</h3>
         <div class="grid-3">
-          <label>Demo starting balance ($)<input data-n="demoBalance" type="number" inputmode="decimal" min="0" step="any" value="${s.demoBalance}"></label>
-          <label>Live starting balance ($)<input data-n="liveBalance" type="number" inputmode="decimal" min="0" step="any" value="${s.liveBalance}"></label>
+          <label>Demo starting balance ($)<input data-n="demoBalance" type="text" inputmode="decimal" min="0" step="any" value="${s.demoBalance}"></label>
+          <label>Live starting balance ($)<input data-n="liveBalance" type="text" inputmode="decimal" min="0" step="any" value="${s.liveBalance}"></label>
           <label>Max trades per day<input data-n="maxTrades" type="number" inputmode="numeric" min="0" step="1" value="${s.maxTrades || ''}" placeholder="No limit"></label>
         </div>
         <p class="small muted">Drawdown % is measured against the starting balance. A trade past the daily limit gets the mistake "Over daily limit".</p>

@@ -20,7 +20,8 @@ export function html(strings, ...vals) {
 
 export const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 export const debounce = (fn, ms) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
-export const num = v => { const n = parseFloat(v); return Number.isFinite(n) ? n : null; };
+// Accepts a comma as the decimal sign, which is what a phone set to Kazakhstan or Russia shows.
+export const num = v => { const s = String(v ?? '').trim().replace(',', '.'); const n = s === '' ? NaN : Number(s); return Number.isFinite(n) ? n : null; };
 
 // ---- Time zones ----
 export const NY = 'America/New_York';
